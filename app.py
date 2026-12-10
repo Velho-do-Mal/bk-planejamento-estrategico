@@ -20,7 +20,15 @@ from core.ui import LOGO_PATH, inject_css, sidebar_user  # noqa: E402
 st.set_page_config(page_title="Kilovera · Planejamento Estratégico", page_icon=LOGO_PATH,
                    layout="wide", initial_sidebar_state="expanded")
 
-db.get_engine()  # cria o esquema e o usuário admin na primeira execução
+# Conecta ao banco (Neon/Postgres se houver DATABASE_URL; senão SQLite local),
+# cria o esquema pe_* e o usuário admin na primeira execução.
+try:
+    db.get_engine()
+except db.DatabaseConfigError as exc:
+    st.error(str(exc), icon=":material/database:")
+    st.info("Configure `DATABASE_URL` em `.streamlit/secrets.toml` (veja `secrets.toml.example`) "
+            "ou na variável de ambiente e recarregue a página.", icon=":material/info:")
+    st.stop()
 
 if not auth.current_user():
     auth.login_screen()
@@ -72,6 +80,12 @@ nav = st.navigation(pages, position="sidebar", expanded=True)
 with st.sidebar:
     st.divider()
     sidebar_user(user)
+    # Mostra onde os dados estão sendo gravados (evita salvar no SQLite sem perceber)
+    info = db.db_info()
+    if info["backend"] == "postgresql":
+        st.caption(f":material/cloud_done: Dados salvos em **{info['rotulo']}**")
+    else:
+        st.caption(":material/warning: Dados salvos em **SQLite local** (não vão para o Neon)")
     if st.button("Sair", icon=":material/logout:", width="stretch", key="logout_btn"):
         auth.logout()
 
