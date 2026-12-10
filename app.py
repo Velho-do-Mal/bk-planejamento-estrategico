@@ -22,6 +22,15 @@ st.set_page_config(page_title="Kilovera · Planejamento Estratégico", page_icon
 
 db.get_engine()  # cria o esquema e o usuário admin na primeira execução
 
+SEM_NEON = db.is_sqlite()
+if SEM_NEON:
+    st.error(
+        "**Atenção: o app NÃO está conectado ao banco Neon.** Os dados estão sendo gravados num banco local "
+        "temporário e **serão perdidos** quando o app reiniciar. Configure `DATABASE_URL` em *Settings → Secrets* "
+        "do Streamlit Cloud (ou no `.streamlit/secrets.toml`) e reinicie o app.",
+        icon=":material/database_off:",
+    )
+
 if not auth.current_user():
     auth.login_screen()
 
@@ -72,6 +81,8 @@ nav = st.navigation(pages, position="sidebar", expanded=True)
 with st.sidebar:
     st.divider()
     sidebar_user(user)
+    if SEM_NEON:
+        st.error("Sem Neon: dados temporários", icon=":material/database_off:")
     if st.button("Sair", icon=":material/logout:", width="stretch", key="logout_btn"):
         auth.logout()
 
