@@ -5,7 +5,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core import db
-from core.crud import F, crud
+from core.crud import F, crud, opcoes, record_bar
 from core.pe import CAT_RISCO, ESCALA, RESPOSTA, STATUS_RISCO, nivel_risco
 from core.ui import chart, kpi, kpi_row, page_header, section
 
@@ -23,6 +23,20 @@ kpi_row([
     kpi("Exposição média", f"{abertos['score'].mean():.1f}".replace(".", ",") if len(abertos) else "0", "speed", "orange",
         "probabilidade × impacto (1–25)"),
 ])
+
+CAMPOS_RISCO = [
+    F("titulo", "Risco", required=True, full=True, width="large"),
+    F("categoria", "Categoria", "select", options=CAT_RISCO, default="estrategico"),
+    F("objetivo_id", "Objetivo afetado", "fk", fk="pe_objetivos", fk_label="titulo", list=False),
+    F("probabilidade", "Probabilidade", "select", options=ESCALA, default=3, width="small"),
+    F("impacto", "Impacto", "select", options=ESCALA, default=3, width="small"),
+    F("nivel", "Nível", form=False, width="small"),
+    F("resposta", "Resposta", "select", options=RESPOSTA, default="mitigar", width="small"),
+    F("responsavel", "Responsável"),
+    F("status", "Status", "select", options=STATUS_RISCO, default="aberto", width="small"),
+    F("descricao", "Descrição / causa / consequência", "textarea", list=False),
+    F("plano", "Plano de resposta", "textarea", list=False),
+]
 
 tab_m, tab_l = st.tabs([":material/grid_on: Matriz de riscos", ":material/list: Registro de riscos"])
 
@@ -58,17 +72,9 @@ with tab_m:
             st.html(f'<div class="bk-card" style="border-left:4px solid {cor}"><div class="bk-card-t">{html.escape(str(r.titulo))}</div>'
                     f'<div class="bk-card-s">{nv} · score {r.score} · {RESPOSTA.get(r.resposta, "")} · {html.escape(str(r.responsavel or "sem responsável"))}</div></div>')
 
+    if len(df):
+        record_bar("pe_riscos", CAMPOS_RISCO, "Risco", opcoes(df.assign(n=df["nivel"]), "titulo", "n"),
+                   key="riscos_matriz", data=df, titulo="Editar ou excluir um risco")
+
 with tab_l:
-    crud("pe_riscos", [
-        F("titulo", "Risco", required=True, full=True, width="large"),
-        F("categoria", "Categoria", "select", options=CAT_RISCO, default="estrategico"),
-        F("objetivo_id", "Objetivo afetado", "fk", fk="pe_objetivos", fk_label="titulo", list=False),
-        F("probabilidade", "Probabilidade", "select", options=ESCALA, default=3, width="small"),
-        F("impacto", "Impacto", "select", options=ESCALA, default=3, width="small"),
-        F("nivel", "Nível", form=False, width="small"),
-        F("resposta", "Resposta", "select", options=RESPOSTA, default="mitigar", width="small"),
-        F("responsavel", "Responsável"),
-        F("status", "Status", "select", options=STATUS_RISCO, default="aberto", width="small"),
-        F("descricao", "Descrição / causa / consequência", "textarea", list=False),
-        F("plano", "Plano de resposta", "textarea", list=False),
-    ], "Risco", df=df, search=["titulo", "responsavel"], filters=["categoria", "status"], label_field="titulo")
+    crud("pe_riscos", CAMPOS_RISCO, "Risco", df=df, search=["titulo", "responsavel"], filters=["categoria", "status"], label_field="titulo")

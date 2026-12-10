@@ -204,7 +204,8 @@ def open_form(table: str, fields: list[F], singular: str, row_id: int | None = N
     st.dialog(title, width="large")(_body)()
 
 
-def confirm_delete(table: str, row_id: int, label: str, on_delete: Callable[[int], None] | None = None) -> None:
+def confirm_delete(table: str, row_id: int, label: str, on_delete: Callable[[int], None] | None = None,
+                   clear_keys: list[str] | None = None) -> None:
     def _body():
         st.warning(f"Excluir **{label}**? Esta ação não pode ser desfeita.", icon=":material/warning:")
         c1, c2 = st.columns(2)
@@ -217,7 +218,8 @@ def confirm_delete(table: str, row_id: int, label: str, on_delete: Callable[[int
                 st.error(f"Não foi possível excluir: {e}")
                 return
             st.session_state["_toast"] = "Registro excluído."
-            st.session_state.pop(f"sel_{table}", None)
+            for k in [f"sel_{table}"] + (clear_keys or []):
+                st.session_state.pop(k, None)
             st.rerun()
         if c2.button("Cancelar", width="stretch"):
             st.rerun()
@@ -229,6 +231,52 @@ def show_toast() -> None:
     msg = st.session_state.pop("_toast", None)
     if msg:
         st.toast(msg, icon=":material/check_circle:")
+
+
+def opcoes(df: pd.DataFrame, *cols: str, limite: int = 90) -> dict[int, str]:
+    """{id: rótulo} para escolher um registro numa lista (junta as colunas informadas)."""
+    out: dict[int, str] = {}
+    for r in df.to_dict("records"):
+        partes = [str(r.get(c)).strip() for c in cols if r.get(c) is not None and str(r.get(c)).strip() not in ("", "nan", "None", "NaT")]
+        txt = " · ".join(partes) or f"#{int(r['id'])}"
+        out[int(r["id"])] = txt if len(txt) <= limite else txt[:limite - 1] + "…"
+    return out
+
+
+def record_bar(table: str, fields: list[F], singular: str, opts: dict[int, str], *, key: str,
+               data: pd.DataFrame | None = None, selected: int | None = None,
+               before_save: Callable | None = None, after_save: Callable | None = None,
+               on_delete: Callable | None = None,
+               actions: list[tuple[str, str, Callable[[int, dict], None]]] | None = None,
+               titulo: str | None = None) -> dict | None:
+    """Barra sempre visível para escolher um registro e editar/excluir (funciona bem no celular)."""
+    pick = f"pick_{key}"
+    if st.session_state.get(pick) is not None and st.session_state[pick] not in opts:
+        st.session_state.pop(pick)
+    with st.container(border=True):
+        if titulo:
+            st.markdown(f"**{titulo}**")
+        bar = st.columns([3] + [1.15] * (2 + len(actions or [])), vertical_alignment="center")
+        if selected is not None and selected in opts:
+            rid = selected
+            bar[0].markdown(f"**Selecionado:** {opts[rid]}")
+        else:
+            rid = bar[0].selectbox(singular, list(opts), index=None, format_func=lambda i: opts.get(i, str(i)), key=pick,
+                                   placeholder=f"Escolha para editar ou excluir ({len(opts)})…", label_visibility="collapsed")
+        rec = None
+        if rid is not None:
+            if data is not None and "id" in data.columns and (data["id"] == rid).any():
+                rec = data[data["id"] == rid].iloc[0].to_dict()
+            else:
+                rec = db.get_row(table, rid) or {"id": rid}
+        if bar[1].button("Editar", icon=":material/edit:", key=f"ed_{key}", width="stretch", disabled=rid is None):
+            open_form(table, fields, singular, rid, before_save, after_save, key=f"frm_{key}")
+        for i, (alabel, aicon, fn) in enumerate(actions or []):
+            if bar[2 + i].button(alabel, icon=aicon, key=f"act_{key}_{i}", width="stretch", disabled=rid is None):
+                fn(rid, rec)
+        if bar[-1].button("Excluir", icon=":material/delete:", key=f"del_{key}", width="stretch", disabled=rid is None):
+            confirm_delete(table, rid, opts.get(rid, f"#{rid}"), on_delete, clear_keys=[pick, f"df_{key}"])
+    return rec
 
 
 def crud(
@@ -303,24 +351,17 @@ def crud(
 
     ev = st.dataframe(disp, hide_index=True, width="stretch", column_config=cfg, on_select="rerun",
                       selection_mode="single-row", key=f"df_{key}", height=height or min(38 + 35 * len(disp), 520))
-    st.caption(f"{len(disp)} registro(s) · selecione uma linha para editar ou ver ações")
+    st.caption(f"{len(disp)} registro(s) · clique na caixa à esquerda de uma linha ou escolha abaixo para editar ou excluir")
     sel_state = (ev.get("selection") if isinstance(ev, dict) else getattr(ev, "selection", None)) or {}
     rows = list(sel_state.get("rows", []) if isinstance(sel_state, dict) else getattr(sel_state, "rows", []))
     if rows and rows[0] >= len(data):  # seleção obsoleta após filtro/exclusão
         rows = []
-    if not rows:
-        return None
-    rec = data.iloc[rows[0]].to_dict()
-    rid = int(rec["id"])
-    label = str(rec.get(label_field) or f"#{rid}")
-    with st.container(border=True):
-        bar = st.columns([3] + [1.2] * (2 + len(actions or [])))
-        bar[0].markdown(f"**Selecionado:** {label}")
-        if bar[1].button("Editar", icon=":material/edit:", key=f"ed_{key}", width="stretch"):
-            open_form(table, fields, singular, rid, before_save, after_save, key=f"frm_{key}")
-        for i, (alabel, aicon, fn) in enumerate(actions or []):
-            if bar[2 + i].button(alabel, icon=aicon, key=f"act_{key}_{i}", width="stretch"):
-                fn(rid, rec)
-        if bar[-1].button("Excluir", icon=":material/delete:", key=f"del_{key}", width="stretch"):
-            confirm_delete(table, rid, label, on_delete)
-    return rec
+    selected = int(data.iloc[rows[0]]["id"]) if rows else None
+    # rótulo da lista: as duas primeiras colunas visíveis (ex.: "Fraqueza · Dependência de clientes")
+    vis = [c for c in disp.columns if disp[c].dtype == object][:2] or list(disp.columns[:1])
+    opts = {int(i): " · ".join(str(disp.iloc[n][c]) for c in vis if str(disp.iloc[n][c]).strip() not in ("", "nan", "None"))
+            or str(data.iloc[n].get(label_field) or f"#{int(i)}")
+            for n, i in enumerate(data["id"])}
+    opts = {k: (v if len(v) <= 90 else v[:89] + "…") for k, v in opts.items()}
+    return record_bar(table, fields, singular, opts, key=key, data=data, selected=selected, before_save=before_save,
+                      after_save=after_save, on_delete=on_delete, actions=actions)

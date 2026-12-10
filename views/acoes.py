@@ -6,7 +6,7 @@ import plotly.express as px
 import streamlit as st
 
 from core import db
-from core.crud import F, crud
+from core.crud import F, crud, opcoes, record_bar
 from core.pe import PRIORIDADE, STATUS_ACAO, acoes_df
 from core.ui import C, brl, chart, dt, kpi, kpi_row, page_header, pct
 
@@ -23,27 +23,33 @@ kpi_row([
     kpi("Investimento previsto", brl(validas["custo"].fillna(0).sum()), "payments", "teal"),
 ])
 
+def _antes_salvar_acao(v: dict, rid) -> dict:
+    return {**v, "progresso": 100 if v.get("status") == "concluido" else v.get("progresso", 0)}
+
+
+CAMPOS_ACAO = [
+    F("titulo", "O quê (What)", required=True, full=True, width="large"),
+    F("porque", "Por quê (Why)", "textarea", list=False),
+    F("objetivo_id", "Objetivo estratégico", "fk", fk="pe_objetivos", fk_label="titulo", list=False),
+    F("area_id", "Área", "fk", fk="pe_areas"),
+    F("responsavel", "Quem (Who)"),
+    F("onde", "Onde (Where)", list=False),
+    F("inicio", "Início", "date", default="today"),
+    F("fim", "Prazo (When)", "date"),
+    F("como", "Como (How)", "textarea", list=False),
+    F("custo", "Quanto (How much)", "money"),
+    F("prioridade", "Prioridade", "select", options=PRIORIDADE, default="media", width="small"),
+    F("status", "Status", "select", options=STATUS_ACAO, default="nao_iniciado"),
+    F("progresso", "Progresso", "pct"),
+    F("situacao_txt", "Situação", form=False, width="small"),
+]
+
 tab_l, tab_k, tab_g = st.tabs([":material/list: Lista 5W2H", ":material/view_kanban: Quadro", ":material/view_timeline: Cronograma"])
 
 with tab_l:
-    crud("pe_acoes", [
-        F("titulo", "O quê (What)", required=True, full=True, width="large"),
-        F("porque", "Por quê (Why)", "textarea", list=False),
-        F("objetivo_id", "Objetivo estratégico", "fk", fk="pe_objetivos", fk_label="titulo", list=False),
-        F("area_id", "Área", "fk", fk="pe_areas"),
-        F("responsavel", "Quem (Who)"),
-        F("onde", "Onde (Where)", list=False),
-        F("inicio", "Início", "date", default="today"),
-        F("fim", "Prazo (When)", "date"),
-        F("como", "Como (How)", "textarea", list=False),
-        F("custo", "Quanto (How much)", "money"),
-        F("prioridade", "Prioridade", "select", options=PRIORIDADE, default="media", width="small"),
-        F("status", "Status", "select", options=STATUS_ACAO, default="nao_iniciado"),
-        F("progresso", "Progresso", "pct"),
-        F("situacao_txt", "Situação", form=False, width="small"),
-    ], "Ação", df=df.assign(situacao_txt=df["atrasada"].map({True: "⚠ Atrasada", False: ""})),
+    crud("pe_acoes", CAMPOS_ACAO, "Ação", df=df.assign(situacao_txt=df["atrasada"].map({True: "⚠ Atrasada", False: ""})),
         search=["titulo", "responsavel", "porque"], filters=["status", "prioridade", "area_id"], label_field="titulo",
-        before_save=lambda v, rid: {**v, "progresso": 100 if v.get("status") == "concluido" else v.get("progresso", 0)})
+        before_save=_antes_salvar_acao)
 
 with tab_k:
     cols = st.columns(4)
@@ -61,6 +67,9 @@ with tab_k:
             + "</div>"
             for r in itens.head(40).to_dict("records")) if len(itens) else '<div class="bk-empty">—</div>'
         col.html(cards)
+    if len(df):
+        record_bar("pe_acoes", CAMPOS_ACAO, "Ação", opcoes(df.assign(s=df["situacao"].map({**STATUS_ACAO, "atrasado": "Atrasada"})), "titulo", "s"),
+                   key="acoes_quadro", data=df, before_save=_antes_salvar_acao, titulo="Editar ou excluir uma ação")
 
 with tab_g:
     g = df[df["inicio"].notna() & df["fim"].notna() & (df["status"] != "cancelado")].copy()

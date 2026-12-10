@@ -4,7 +4,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core import db
-from core.crud import F, crud
+from core.crud import F, crud, opcoes, record_bar
 from core.pe import EFEITO, ESCALA, PESTEL, TENDENCIA
 from core.ui import chart, page_header, section
 
@@ -15,6 +15,14 @@ ICON = {"politico": "account_balance", "economico": "trending_up", "social": "di
         "tecnologico": "memory", "ambiental": "eco", "legal": "gavel"}
 COR_EF = {"positivo": "#10B981", "negativo": "#EF4444", "neutro": "#64748B"}
 SETA = {"crescente": "↗", "estavel": "→", "decrescente": "↘"}
+
+CAMPOS_PESTEL = [
+    F("fator", "Fator", "select", options=PESTEL, default="economico", width="small"),
+    F("descricao", "Descrição", "textarea", required=True, width="large"),
+    F("efeito", "Efeito", "select", options=EFEITO, default="neutro", width="small"),
+    F("relevancia", "Relevância", "select", options=ESCALA, default=3, width="small"),
+    F("tendencia", "Tendência", "select", options=TENDENCIA, default="estavel", width="small"),
+]
 
 tab_v, tab_i = st.tabs([":material/dashboard: Panorama", ":material/list: Fatores"])
 
@@ -31,6 +39,9 @@ with tab_v:
                      f"<ul>{lis}</ul></div>")
     st.html('<div class="pe-grid pe-g3">' + "".join(cards) + "</div>")
     st.caption("Cor do número = efeito (verde positivo, vermelho negativo); número = relevância (1–5); seta = tendência.")
+    if len(df):
+        record_bar("pe_pestel", CAMPOS_PESTEL, "Fator PESTEL", opcoes(df.assign(f=df["fator"].map(PESTEL)), "f", "descricao"),
+                   key="pestel_panorama", data=df, titulo="Editar ou excluir um fator")
 
     if len(df):
         section("Exposição por fator", "bar_chart")
@@ -45,10 +56,4 @@ with tab_v:
         chart(fig, 320, key="pestel_bar")
 
 with tab_i:
-    crud("pe_pestel", [
-        F("fator", "Fator", "select", options=PESTEL, default="economico", width="small"),
-        F("descricao", "Descrição", "textarea", required=True, width="large"),
-        F("efeito", "Efeito", "select", options=EFEITO, default="neutro", width="small"),
-        F("relevancia", "Relevância", "select", options=ESCALA, default=3, width="small"),
-        F("tendencia", "Tendência", "select", options=TENDENCIA, default="estavel", width="small"),
-    ], "Fator PESTEL", df=df, search=["descricao"], filters=["fator", "efeito"], label_field="descricao")
+    crud("pe_pestel", CAMPOS_PESTEL, "Fator PESTEL", df=df, search=["descricao"], filters=["fator", "efeito"], label_field="descricao")

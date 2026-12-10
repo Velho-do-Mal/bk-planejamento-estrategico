@@ -3,7 +3,7 @@ import html
 import streamlit as st
 
 from core import db
-from core.crud import F, crud
+from core.crud import F, crud, opcoes, record_bar
 from core.pe import ESCALA, SWOT, SWOT_META, TOWS
 from core.ui import page_header, section
 
@@ -21,11 +21,21 @@ def _quad(tipo: str) -> str:
             f'<span class="ms">{icon}</span>{titulo} ({len(itens)})<small>{sub}</small></div><ul>{lis}</ul></div>')
 
 
+CAMPOS_SWOT = [
+    F("tipo", "Quadrante", "select", options=SWOT, default="forca", width="small"),
+    F("descricao", "Descrição", "textarea", required=True, width="large"),
+    F("impacto", "Impacto", "select", options=ESCALA, default=3, width="small"),
+    F("area_id", "Área relacionada", "fk", fk="pe_areas"),
+]
+
 tab_m, tab_i, tab_t = st.tabs([":material/grid_view: Matriz SWOT", ":material/list: Itens", ":material/join_inner: Matriz TOWS"])
 
 with tab_m:
     st.html('<div class="pe-grid pe-g2">' + _quad("forca") + _quad("fraqueza") + "</div>")
     st.html('<div class="pe-grid pe-g2" style="margin-top:12px">' + _quad("oportunidade") + _quad("ameaca") + "</div>")
+    if len(sw):
+        record_bar("pe_swot", CAMPOS_SWOT, "Item SWOT", opcoes(sw.assign(q=sw["tipo"].map(SWOT)), "q", "descricao"),
+                   key="swot_matriz", data=sw, titulo="Editar ou excluir um item da matriz")
     if len(sw):
         f, w = sw[sw.tipo == "forca"].impacto.sum(), sw[sw.tipo == "fraqueza"].impacto.sum()
         o, t = sw[sw.tipo == "oportunidade"].impacto.sum(), sw[sw.tipo == "ameaca"].impacto.sum()
@@ -46,12 +56,7 @@ with tab_m:
         st.caption(post[1] + " Saldo calculado pela soma dos impactos (1 a 5) de cada quadrante.")
 
 with tab_i:
-    crud("pe_swot", [
-        F("tipo", "Quadrante", "select", options=SWOT, default="forca", width="small"),
-        F("descricao", "Descrição", "textarea", required=True, width="large"),
-        F("impacto", "Impacto", "select", options=ESCALA, default=3, width="small"),
-        F("area_id", "Área relacionada", "fk", fk="pe_areas"),
-    ], "Item SWOT", df=sw, search=["descricao"], filters=["tipo"], label_field="descricao", order="id")
+    crud("pe_swot", CAMPOS_SWOT, "Item SWOT", df=sw, search=["descricao"], filters=["tipo"], label_field="descricao", order="id")
 
 with tab_t:
     st.caption("Cruze os quadrantes para gerar estratégias. Vincule cada estratégia a um objetivo do mapa estratégico.")

@@ -5,7 +5,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core import db
-from core.crud import F, crud
+from core.crud import F, crud, opcoes, record_bar
 from core.pe import (ACUMULO, atingimento, farol_de, FAROL, FAROL_COLOR, FREQUENCIA, MESES_ABREV, PERSPECTIVAS, POLARIDADE, UNIDADES,
                      farol_indicadores, fmt_valor)
 from core.ui import C, chart, kpi, kpi_row, page_header, section, typed
@@ -26,6 +26,24 @@ kpi_row([
     kpi("Críticos", str(int(cont.get("vermelho", 0))), "cancel", "red"),
     kpi("Sem dados", str(int(cont.get("sem_dados", 0))), "help", "gray"),
 ])
+
+CAMPOS_IND = [
+    F("nome", "Indicador", required=True, full=True, width="large"),
+    F("objetivo_id", "Objetivo estratégico", "fk", fk="pe_objetivos", fk_label="titulo"),
+    F("area_id", "Área", "fk", fk="pe_areas"),
+    F("unidade", "Unidade", "select", options=UNIDADES, default="%", width="small"),
+    F("polaridade", "Polaridade", "select", options=POLARIDADE, default="maior"),
+    F("frequencia", "Frequência", "select", options=FREQUENCIA, default="mensal", list=False),
+    F("acumulo", "Consolidação no ano", "select", options=ACUMULO, default="ultimo", list=False),
+    F("linha_base", "Linha de base", "float", list=False),
+    F("meta_anual", "Meta anual", "float"),
+    F("tolerancia", "Tolerância p/ amarelo (%)", "float", default=10, list=False,
+      help="Quanto abaixo da meta (em %) o indicador ainda fica amarelo."),
+    F("responsavel", "Responsável"),
+    F("fonte", "Fonte do dado", list=False),
+    F("ativo", "Ativo", "bool", width="small"),
+    F("formula", "Fórmula / definição", "textarea", list=False),
+]
 
 tab_p, tab_l, tab_c = st.tabs([":material/monitoring: Scorecard", ":material/edit_calendar: Lançamentos mensais",
                                ":material/tune: Cadastro de indicadores"])
@@ -84,6 +102,12 @@ with tab_p:
         if r.get("formula"):
             st.caption(f"**Fórmula:** {r['formula']}" + (f" · **Fonte:** {r['fonte']}" if r.get("fonte") else ""))
 
+    ind_all = db.query("SELECT * FROM pe_indicadores ORDER BY nome")
+    if len(ind_all):
+        record_bar("pe_indicadores", CAMPOS_IND, "Indicador", opcoes(ind_all, "nome"), key="ind_score", data=ind_all,
+                   on_delete=lambda rid: db.delete_where("pe_indicador_valores", indicador_id=rid),
+                   titulo="Editar ou excluir um indicador")
+
 with tab_l:
     inds = db.options("pe_indicadores", "nome", "ativo = TRUE" if not db.is_sqlite() else "ativo = 1")
     if not inds:
@@ -138,21 +162,5 @@ with tab_l:
         st.caption("Edite meta e realizado diretamente na tabela e clique em **Salvar lançamentos**.")
 
 with tab_c:
-    crud("pe_indicadores", [
-        F("nome", "Indicador", required=True, full=True, width="large"),
-        F("objetivo_id", "Objetivo estratégico", "fk", fk="pe_objetivos", fk_label="titulo"),
-        F("area_id", "Área", "fk", fk="pe_areas"),
-        F("unidade", "Unidade", "select", options=UNIDADES, default="%", width="small"),
-        F("polaridade", "Polaridade", "select", options=POLARIDADE, default="maior"),
-        F("frequencia", "Frequência", "select", options=FREQUENCIA, default="mensal", list=False),
-        F("acumulo", "Consolidação no ano", "select", options=ACUMULO, default="ultimo", list=False),
-        F("linha_base", "Linha de base", "float", list=False),
-        F("meta_anual", "Meta anual", "float"),
-        F("tolerancia", "Tolerância p/ amarelo (%)", "float", default=10, list=False,
-          help="Quanto abaixo da meta (em %) o indicador ainda fica amarelo."),
-        F("responsavel", "Responsável"),
-        F("fonte", "Fonte do dado", list=False),
-        F("ativo", "Ativo", "bool", width="small"),
-        F("formula", "Fórmula / definição", "textarea", list=False),
-    ], "Indicador", order="nome", search=["nome", "responsavel"], filters=["unidade"], key="cad_ind",
+    crud("pe_indicadores", CAMPOS_IND, "Indicador", order="nome", search=["nome", "responsavel"], filters=["unidade"], key="cad_ind",
         on_delete=lambda rid: db.delete_where("pe_indicador_valores", indicador_id=rid))

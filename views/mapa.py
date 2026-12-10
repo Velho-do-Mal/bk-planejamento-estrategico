@@ -4,7 +4,7 @@ from datetime import date
 import streamlit as st
 
 from core import db
-from core.crud import F, crud
+from core.crud import F, crud, opcoes, record_bar
 from core.pe import FAROL, FAROL_COLOR, PERSP_COLOR, PERSP_ICON, PERSPECTIVAS, STATUS_OBJ, status_objetivos
 from core.ui import page_header
 
@@ -13,6 +13,28 @@ page_header("Mapa Estratégico", "Objetivos organizados nas quatro perspectivas 
 c1, c2 = st.columns([1, 4])
 ano = c1.number_input("Ano de referência", 2000, 2100, date.today().year, step=1, key="mapa_ano")
 st_obj = status_objetivos(int(ano))
+
+def _codigo(values: dict, rid):
+    if not (values.get("codigo") or "").strip():
+        pref = {"financeira": "F", "clientes": "C", "processos": "P", "aprendizado": "A"}[values["perspectiva"]]
+        n = db.scalar("SELECT COUNT(*) FROM pe_objetivos WHERE perspectiva = :p", {"p": values["perspectiva"]}) or 0
+        values["codigo"] = f"{pref}{int(n) + (0 if rid else 1)}"
+    return values
+
+
+CAMPOS_OBJ = [
+    F("codigo", "Código", width="small", help="Deixe em branco para gerar automaticamente (F1, C2…)."),
+    F("titulo", "Objetivo", required=True, full=True, width="large"),
+    F("perspectiva", "Perspectiva", "select", options=PERSPECTIVAS, default="financeira"),
+    F("pilar_id", "Pilar", "fk", fk="pe_pilares"),
+    F("area_id", "Área", "fk", fk="pe_areas"),
+    F("responsavel", "Responsável"),
+    F("peso", "Peso", "int", default=1, width="small", list=False),
+    F("prazo", "Prazo", "date"),
+    F("status", "Status", "select", options=STATUS_OBJ, default="em_andamento"),
+    F("descricao", "Descrição", "textarea", list=False),
+    F("farol_txt", "Farol", form=False, width="small"),
+]
 
 tab_m, tab_o = st.tabs([":material/account_tree: Mapa", ":material/list: Objetivos"])
 
@@ -44,25 +66,10 @@ with tab_m:
     st.caption("O farol de cada objetivo consolida os indicadores vinculados no ano de referência "
                "(média de verde = 1, amarelo = 0,5, vermelho = 0).")
 
-with tab_o:
-    def _codigo(values: dict, rid):
-        if not (values.get("codigo") or "").strip():
-            pref = {"financeira": "F", "clientes": "C", "processos": "P", "aprendizado": "A"}[values["perspectiva"]]
-            n = db.scalar("SELECT COUNT(*) FROM pe_objetivos WHERE perspectiva = :p", {"p": values["perspectiva"]}) or 0
-            values["codigo"] = f"{pref}{int(n) + (0 if rid else 1)}"
-        return values
+    if len(st_obj):
+        record_bar("pe_objetivos", CAMPOS_OBJ, "Objetivo", opcoes(st_obj, "codigo", "titulo"), key="mapa_obj", data=st_obj,
+                   before_save=_codigo, titulo="Editar ou excluir um objetivo")
 
-    crud("pe_objetivos", [
-        F("codigo", "Código", width="small", help="Deixe em branco para gerar automaticamente (F1, C2…)."),
-        F("titulo", "Objetivo", required=True, full=True, width="large"),
-        F("perspectiva", "Perspectiva", "select", options=PERSPECTIVAS, default="financeira"),
-        F("pilar_id", "Pilar", "fk", fk="pe_pilares"),
-        F("area_id", "Área", "fk", fk="pe_areas"),
-        F("responsavel", "Responsável"),
-        F("peso", "Peso", "int", default=1, width="small", list=False),
-        F("prazo", "Prazo", "date"),
-        F("status", "Status", "select", options=STATUS_OBJ, default="em_andamento"),
-        F("descricao", "Descrição", "textarea", list=False),
-        F("farol_txt", "Farol", form=False, width="small"),
-    ], "Objetivo", df=st_obj.assign(farol_txt=st_obj["farol"].map(FAROL)), search=["titulo", "codigo", "responsavel"],
+with tab_o:
+    crud("pe_objetivos", CAMPOS_OBJ, "Objetivo", df=st_obj.assign(farol_txt=st_obj["farol"].map(FAROL)), search=["titulo", "codigo", "responsavel"],
         filters=["perspectiva", "status"], label_field="titulo", before_save=_codigo)

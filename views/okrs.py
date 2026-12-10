@@ -6,7 +6,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core import db
-from core.crud import F, crud
+from core.crud import F, confirm_delete, crud, record_bar
+from core.crud import opcoes as rotulos
 from core.pe import CONFIANCA, STATUS_OKR, okrs_com_progresso, progresso_kr
 from core.ui import C, badge, chart, kpi, kpi_row, page_header, pct, progress_html, section, typed
 
@@ -30,6 +31,19 @@ kpi_row([
     kpi("Progresso médio", pct(float(ativos["progresso"].mean()) if len(ativos) else 0, 0), "trending_up", "teal"),
     kpi("KRs com baixa confiança", str(int((krs["confianca"] == "baixa").sum()) if len(krs) else 0), "sentiment_dissatisfied", "red"),
 ])
+
+sugest = sorted(set(ciclos + [ciclo_atual, f"{hoje.year}", f"{hoje.year + 1}-T1"]), reverse=True)
+CAMPOS_OKR = [
+    F("titulo", "Objetivo (O)", required=True, full=True, width="large"),
+    F("ciclo", "Ciclo", required=True, default=ciclo_atual, width="small",
+      help=f"Ex.: {ciclo_atual} (trimestre) ou {hoje.year} (anual). Ciclos usados: {', '.join(sugest[:6])}"),
+    F("status", "Status", "select", options=STATUS_OKR, default="em_andamento"),
+    F("objetivo_id", "Objetivo estratégico (BSC)", "fk", fk="pe_objetivos", fk_label="titulo"),
+    F("area_id", "Área", "fk", fk="pe_areas"),
+    F("responsavel", "Responsável"),
+    F("descricao", "Contexto", "textarea", list=False),
+    F("progresso", "Progresso", "pct", form=False),
+]
 
 tab_v, tab_o, tab_k = st.tabs([":material/view_agenda: Acompanhamento", ":material/list: OKRs", ":material/key: Resultados-chave"])
 
@@ -63,19 +77,12 @@ with tab_v:
             chart(fig, max(240, 46 * len(o) + 60), key="okr_bar")
             st.caption("Verde ≥ 70% · amarelo ≥ 40% · vermelho < 40% (convenção usual de OKRs: 70% já é bom resultado).")
 
+    if len(okr):
+        record_bar("pe_okrs", CAMPOS_OKR, "OKR", rotulos(okr, "ciclo", "titulo"), key="okr_acomp", data=okr,
+                   titulo="Editar ou excluir um OKR (os resultados-chave ficam na aba Resultados-chave)")
+
 with tab_o:
-    sugest = sorted(set(ciclos + [ciclo_atual, f"{hoje.year}", f"{hoje.year + 1}-T1"]), reverse=True)
-    crud("pe_okrs", [
-        F("titulo", "Objetivo (O)", required=True, full=True, width="large"),
-        F("ciclo", "Ciclo", required=True, default=ciclo_atual, width="small",
-          help=f"Ex.: {ciclo_atual} (trimestre) ou {hoje.year} (anual). Ciclos usados: {', '.join(sugest[:6])}"),
-        F("status", "Status", "select", options=STATUS_OKR, default="em_andamento"),
-        F("objetivo_id", "Objetivo estratégico (BSC)", "fk", fk="pe_objetivos", fk_label="titulo"),
-        F("area_id", "Área", "fk", fk="pe_areas"),
-        F("responsavel", "Responsável"),
-        F("descricao", "Contexto", "textarea", list=False),
-        F("progresso", "Progresso", "pct", form=False),
-    ], "OKR", df=okr, search=["titulo", "responsavel", "ciclo"], filters=["status"], label_field="titulo")
+    crud("pe_okrs", CAMPOS_OKR, "OKR", df=okr, search=["titulo", "responsavel", "ciclo"], filters=["status"], label_field="titulo")
 
 with tab_k:
     if not len(okr):
@@ -115,3 +122,12 @@ with tab_k:
             st.session_state["_toast"] = f"{len(rows)} resultado(s)-chave salvo(s)."
             st.rerun()
         st.caption("Adicione linhas no fim da tabela, edite os valores e salve. O progresso é (atual − inicial) ÷ (meta − inicial).")
+        if len(base):
+            with st.container(border=True):
+                st.markdown("**Excluir um resultado-chave**")
+                k1, k2 = st.columns([3, 1.15], vertical_alignment="center")
+                kr_map = {int(i): str(d) for i, d in zip(base["id"], base["descricao"])}
+                kr_sel = k1.selectbox("Resultado-chave", list(kr_map), index=None, format_func=kr_map.get, key=f"kr_del_{oid}",
+                                      placeholder="Escolha o resultado-chave…", label_visibility="collapsed")
+                if k2.button("Excluir", icon=":material/delete:", width="stretch", disabled=kr_sel is None, key=f"kr_del_btn_{oid}"):
+                    confirm_delete("pe_krs", kr_sel, kr_map[kr_sel], clear_keys=[f"kr_del_{oid}", f"ed_kr_{oid}"])
