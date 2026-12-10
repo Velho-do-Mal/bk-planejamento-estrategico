@@ -269,25 +269,73 @@ BACKUP_ORDER = [
 
 
 # ── Engine ──────────────────────────────────────────────────────────────────
+# Onde a URL do Postgres pode estar (na ordem de prioridade):
+#   1. variável de ambiente DATABASE_URL (Railway, Docker, terminal)
+#   2. st.secrets["DATABASE_URL"]                    (.streamlit/secrets.toml / Streamlit Cloud)
+#   3. st.secrets["connections"]["neon"]["url"]      (formato st.connection)
+#   4. st.secrets["postgres"]["url"]
+# Sem nenhuma delas o app usa SQLite local em data/planejamento.db.
+# Para PROIBIR o fallback em SQLite (produção), defina REQUIRE_POSTGRES=true
+# no ambiente ou no secrets.toml: sem URL o app para com mensagem de erro.
+
+
+class DatabaseConfigError(RuntimeError):
+    """Erro de configuração/conexão do banco, com mensagem amigável em português."""
+
+
+def _secret(*path: str) -> str:
+    """Lê um valor aninhado de st.secrets sem quebrar quando não há secrets.toml."""
+    try:
+        node: Any = st.secrets
+        for key in path:
+            node = node[key]
+        return str(node).strip()
+    except Exception:
+        return ""
+
+
+def _normalize_pg_url(url: str) -> str:
+    """postgres:// e postgresql:// → postgresql+psycopg2:// (driver explícito p/ SQLAlchemy)."""
+    for pre in ("postgres://", "postgresql://"):
+        if url.startswith(pre):
+            return "postgresql+psycopg2://" + url[len(pre):]
+    return url
+
+
+def _resolve_url() -> tuple[str, str]:
+    """Retorna (url, origem). origem descreve de onde a URL veio (para exibir no app)."""
+    candidates = [
+        (os.environ.get("DATABASE_URL", "").strip(), "variável de ambiente DATABASE_URL"),
+        (_secret("DATABASE_URL"), "secrets.toml → DATABASE_URL"),
+        (_secret("connections", "neon", "url"), "secrets.toml → [connections.neon] url"),
+        (_secret("postgres", "url"), "secrets.toml → [postgres] url"),
+    ]
+    for url, origem in candidates:
+        if url:
+            return _normalize_pg_url(url), origem
+    return "", ""
+
+
+def _require_postgres() -> bool:
+    flag = os.environ.get("REQUIRE_POSTGRES", "") or _secret("REQUIRE_POSTGRES")
+    return flag.strip().lower() in {"1", "true", "sim", "yes", "on"}
+
+
 def _database_url() -> str:
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        try:
-            url = str(st.secrets.get("DATABASE_URL", "")).strip()
-        except Exception:
-            url = ""
+    url, _ = _resolve_url()
     if url:
-        for pre in ("postgres://", "postgresql://"):
-            if url.startswith(pre):
-                url = "postgresql+psycopg2://" + url[len(pre):]
         return url
+    if _require_postgres():
+        raise DatabaseConfigError(
+            "REQUIRE_POSTGRES está ativo, mas nenhuma DATABASE_URL foi encontrada. "
+            "Configure-a em .streamlit/secrets.toml ou na variável de ambiente DATABASE_URL."
+        )
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     return f"sqlite:///{(DATA_DIR / 'planejamento.db').as_posix()}"
 
 
-@st.cache_resource(show_spinner=False)
-def get_engine() -> Engine:
-    url = _database_url()
+def make_engine(url: str) -> Engine:
+    """Cria um Engine (sem esquema/seed). Usado pelo app e pelo script de migração."""
     if url.startswith("sqlite"):
         eng = create_engine(url, connect_args={"check_same_thread": False})
 
@@ -299,11 +347,56 @@ def get_engine() -> Engine:
             cur.execute("PRAGMA foreign_keys=ON")
             cur.execute("PRAGMA journal_mode=WAL")
             cur.close()
-    else:
-        eng = create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=280)
-    metadata.create_all(eng)
-    _seed(eng)
+        return eng
+    # Neon: o compute "dorme" após inatividade; pool_pre_ping reabre conexões mortas
+    # e connect_timeout dá tempo para o banco acordar (cold start ~1-5 s).
+    return create_engine(
+        url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_recycle=280,
+        connect_args={"connect_timeout": 20, "application_name": "kilovera-planejamento"},
+    )
+
+
+@st.cache_resource(show_spinner="Conectando ao banco de dados…")
+def get_engine() -> Engine:
+    url = _database_url()
+    eng = make_engine(url)
+    try:
+        metadata.create_all(eng)   # cria as tabelas pe_* que ainda não existem
+        _seed(eng)                 # usuário admin + configuração inicial
+    except Exception as exc:       # erro de rede/senha: mensagem clara em vez de traceback
+        eng.dispose()
+        raise DatabaseConfigError(
+            f"Não foi possível conectar ao banco ({_mask_url(url)}). "
+            f"Verifique a DATABASE_URL, a senha e se o projeto Neon está ativo. Detalhe: {exc}"
+        ) from exc
     return eng
+
+
+def _mask_url(url: str) -> str:
+    """Esconde usuário/senha da URL para exibição (nunca mostrar a senha na tela/log)."""
+    from sqlalchemy.engine import make_url
+
+    try:
+        u = make_url(url)
+        if u.drivername.startswith("sqlite"):
+            return f"SQLite · {u.database}"
+        return f"{u.get_backend_name()}://{u.host}/{u.database}"
+    except Exception:
+        return "URL inválida"
+
+
+def db_info() -> dict[str, str]:
+    """Resumo do banco em uso para exibir no app (sem credenciais)."""
+    url, origem = _resolve_url()
+    eng = get_engine()
+    nome = eng.dialect.name
+    if nome == "postgresql":
+        host = eng.url.host or ""
+        rotulo = "Neon (Postgres)" if "neon.tech" in host else "Postgres"
+    else:
+        rotulo = "SQLite local"
+    return {"backend": nome, "rotulo": rotulo, "destino": _mask_url(str(eng.url)),
+            "origem": origem or "nenhuma DATABASE_URL (fallback SQLite)"}
 
 
 PERSPECTIVAS_PADRAO = ["Crescimento sustentável", "Excelência técnica", "Pessoas e cultura"]
@@ -532,6 +625,53 @@ def restore_all(data: dict[str, list[dict]]) -> dict[str, int]:
                     c.execute(text(f"SELECT setval(pg_get_serial_sequence('{name}', 'id'), "
                                    f"COALESCE((SELECT MAX(id) FROM {name}), 0) + 1, false)"))
         _audit(c, "restaurar", "backup", None, ", ".join(f"{k}={v}" for k, v in counts.items() if v))
+    invalidate()
+    return counts
+
+
+# ── Migração SQLite → Postgres (Neon) ───────────────────────────────────────
+LOCAL_SQLITE = DATA_DIR / "planejamento.db"
+
+
+def copy_database(src: Engine, dst: Engine) -> dict[str, int]:
+    """Copia TODAS as tabelas pe_* de ``src`` para ``dst`` (substitui o conteúdo de dst).
+
+    Inclui usuários e auditoria. Roda em uma única transação no destino: se algo
+    falhar, nada é gravado. Ajusta as sequências do Postgres ao final.
+    """
+    metadata.create_all(dst)
+    ordem = list(metadata.sorted_tables)          # pais antes de filhos
+    counts: dict[str, int] = {}
+    with src.connect() as cs, dst.begin() as cd:
+        for t in reversed(ordem):                 # limpa filhos antes dos pais
+            cd.execute(delete(t))
+        for t in ordem:
+            rows = [dict(r) for r in cs.execute(select(t)).mappings()]
+            if rows:
+                cd.execute(insert(t), rows)
+            counts[t.name] = len(rows)
+        if dst.dialect.name == "postgresql":
+            for t in ordem:
+                if "id" in t.c and t.c.id.primary_key:
+                    cd.execute(text(f"SELECT setval(pg_get_serial_sequence('{t.name}', 'id'), "
+                                    f"COALESCE((SELECT MAX(id) FROM {t.name}), 0) + 1, false)"))
+    return counts
+
+
+def import_local_sqlite() -> dict[str, int]:
+    """Importa data/planejamento.db para o banco atual (usado na tela Configurações)."""
+    eng = get_engine()
+    if eng.dialect.name != "postgresql":
+        raise DatabaseConfigError("O banco atual não é Postgres; configure a DATABASE_URL do Neon antes.")
+    if not LOCAL_SQLITE.exists():
+        raise DatabaseConfigError(f"Arquivo local não encontrado: {LOCAL_SQLITE}")
+    src = make_engine(f"sqlite:///{LOCAL_SQLITE.as_posix()}")
+    try:
+        counts = copy_database(src, eng)
+    finally:
+        src.dispose()
+    with eng.begin() as c:
+        _audit(c, "restaurar", "sqlite_local", None, ", ".join(f"{k}={v}" for k, v in counts.items() if v))
     invalidate()
     return counts
 

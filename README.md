@@ -36,16 +36,36 @@ Acesso inicial: usuário **admin**, senha **velhodomal1976**. Troque a senha em 
 
 ## Banco de dados
 
-- **Postgres (Neon)**: copie `.streamlit/secrets.toml.example` para `.streamlit/secrets.toml` e preencha `DATABASE_URL`. A variável de ambiente `DATABASE_URL` também funciona e tem prioridade. O arquivo `secrets.toml` não é versionado.
-- **SQLite**: sem `DATABASE_URL`, o app cria `data/planejamento.db` automaticamente.
+### Postgres (Neon), recomendado
 
-O esquema e o usuário admin são criados na primeira execução. Todas as tabelas usam o prefixo `pe_`, então o app pode dividir o mesmo banco com o ERP sem conflito. As leituras ficam em cache e o cache é limpo a cada gravação, o que reduz a latência de bancos remotos.
+1. No painel do Neon, abra **Connect** e copie a *connection string* (pooled).
+2. Copie `.streamlit/secrets.toml.example` para `.streamlit/secrets.toml` e cole a URL em `DATABASE_URL`.
+3. Rode `streamlit run app.py`. As tabelas `pe_*` e o usuário admin são criados automaticamente no Neon.
+4. Confira na barra lateral: deve aparecer **"Dados salvos em Neon (Postgres)"**. Em *Configurações → Banco de dados* há o botão **Testar conexão**.
+
+Onde o app procura a URL (nesta ordem): variável de ambiente `DATABASE_URL`, `DATABASE_URL` no `secrets.toml`, `[connections.neon] url` ou `[postgres] url`. O `secrets.toml` **não é versionado** (`.gitignore`). Nunca coloque a URL no código.
+
+Em produção, defina `REQUIRE_POSTGRES = true`. Assim, se faltar a URL, o app para com erro em vez de gravar num SQLite local.
+
+### SQLite (local)
+
+Sem `DATABASE_URL`, o app grava em `data/planejamento.db`, e a barra lateral avisa **"SQLite local (não vão para o Neon)"**.
+
+### Migrar dados do SQLite para o Neon
+
+- **Pelo app**: com o Neon ativo, *Configurações → Banco de dados → Importar SQLite → Neon*.
+- **Pelo terminal**: `python scripts/migrar_sqlite_para_neon.py` (lê a URL do ambiente ou do `secrets.toml`).
+
+Os dois caminhos **substituem** o conteúdo do Neon (inclusive usuários) e rodam numa única transação: se der erro, nada é gravado.
+
+Todas as tabelas usam o prefixo `pe_`, então o app pode dividir o mesmo banco com o ERP sem conflito. As leituras ficam em cache, e o cache é limpo a cada gravação.
 
 ## Estrutura
 
 ```
 app.py              navegação, login e layout
-core/db.py          esquema (SQLAlchemy Core), cache, CRUD, backup/restauração
+core/db.py          esquema (SQLAlchemy Core), conexão Neon/SQLite, cache, CRUD, backup, migração
+scripts/            migrar_sqlite_para_neon.py
 core/pe.py          regras: faróis de KPI, progresso de OKR, níveis de risco, opções
 core/crud.py        componente CRUD padronizado (tabela + formulário em diálogo)
 core/ui.py          design system (CSS, KPIs, badges, gráficos, formatação BR)

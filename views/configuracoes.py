@@ -70,13 +70,41 @@ if user["admin"]:
             "criado_em": st.column_config.DatetimeColumn("Quando", format="DD/MM/YYYY HH:mm"), "usuario": "Usuário", "acao": "Ação",
             "tabela": "Tabela", "registro_id": "ID", "resumo": "Resumo"})
     with t[3]:
-        eng = db.get_engine()
-        st.markdown(f"**Banco em uso:** `{eng.dialect.name}`")
+        info = db.db_info()
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Banco em uso", info["rotulo"])
+        c2.markdown(f"**Destino**  \n`{info['destino']}`")
+        c3.markdown(f"**Configuração lida de**  \n{info['origem']}")
+
+        if st.button("Testar conexão", icon=":material/network_check:"):
+            try:
+                n = db.scalar("SELECT COUNT(*) FROM pe_usuarios WHERE 1 = :um", {"um": 1})  # parâmetro evita cache antigo
+                db.invalidate()
+                st.success(f"Conexão OK · {n} usuário(s) cadastrados.")
+            except Exception as exc:
+                st.error(f"Falha na conexão: {exc}")
+
         if db.is_sqlite():
-            path = db.DATA_DIR / "planejamento.db"
+            path = db.LOCAL_SQLITE
             st.caption(f"Arquivo: `{path}`")
             if path.exists():
                 st.download_button("Baixar backup do banco (.db)", path.read_bytes(), file_name="planejamento_backup.db", icon=":material/download:")
-            st.info("Para produção (Railway/Neon), defina a variável de ambiente `DATABASE_URL` com a URL do Postgres.", icon=":material/info:")
+            st.warning("Os dados estão sendo gravados **apenas neste computador**. Para salvar no Neon, crie "
+                       "`.streamlit/secrets.toml` com `DATABASE_URL = \"postgresql://...\"` e reinicie o app. "
+                       "Depois use o botão de importação abaixo (aparece quando o Neon estiver ativo).",
+                       icon=":material/warning:")
         else:
             st.caption("Postgres gerenciado (Neon). Além do backup do provedor, use **Relatórios & Backup → Backup JSON** para exportar todo o plano.")
+            if db.LOCAL_SQLITE.exists():
+                section("Importar dados do SQLite local", "upload")
+                st.caption(f"Encontrado `{db.LOCAL_SQLITE}`. A importação **substitui** todo o conteúdo do Neon "
+                           "(inclusive usuários) pelos dados locais. Faça um Backup JSON antes, se já houver dados no Neon.")
+                ok = st.checkbox("Entendo que os dados atuais do Neon serão substituídos")
+                if st.button("Importar SQLite → Neon", type="primary", icon=":material/cloud_upload:", disabled=not ok):
+                    try:
+                        counts = db.import_local_sqlite()
+                        total = sum(counts.values())
+                        st.success(f"Importação concluída: {total} registro(s). Faça login novamente se a senha local for diferente.")
+                        st.json({k: v for k, v in counts.items() if v})
+                    except Exception as exc:
+                        st.error(f"Falha na importação (nada foi gravado): {exc}")
